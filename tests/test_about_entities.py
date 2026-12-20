@@ -187,6 +187,21 @@ async def test_cosmos_reads_named_fields_in_the_range_indexed_order():
     assert "@now" in params and pk == ["fam1", "shared", "FACTS"]
 
 
+async def test_cosmos_sends_the_filter_clauses_as_written():   # the fake reads clauses by name: pin their text
+    container = _Spy()
+    backend = CosmosFactBackend(container=container, family_id="fam1", clock=lambda: NOW)
+    await backend.about_entities([ANN], topics=["health"], fact_types=["identity"], attribute="born")
+    [(query, _, _)] = container.queries
+    for clause in ("EXISTS(SELECT VALUE a FROM a IN c.about WHERE ARRAY_CONTAINS(@entity_ids, a))",
+                   "EXISTS(SELECT VALUE t FROM t IN c.topics WHERE ARRAY_CONTAINS(@topics, t))",
+                   "ARRAY_CONTAINS(@fact_types, c.fact_type)",
+                   "c.attribute.name = @attribute",
+                   "(NOT IS_DEFINED(c.deleted) OR c.deleted != true)",
+                   "(NOT IS_DEFINED(c.valid_until) OR IS_NULL(c.valid_until) OR c.valid_until > @now)",
+                   "(NOT IS_DEFINED(c.valid_from) OR IS_NULL(c.valid_from) OR c.valid_from <= @now)"):
+        assert f" {clause} " in query, clause
+
+
 async def test_cosmos_leaves_out_the_clauses_of_filters_not_given():
     container = _Spy()
     backend = CosmosFactBackend(container=container, family_id="fam1", clock=lambda: NOW)
