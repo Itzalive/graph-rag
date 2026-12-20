@@ -236,7 +236,9 @@ class CosmosFactBackend:
         """Current memories whose `about` holds any of `entity_ids`, narrowed by each filter given (all together); one
         read of named fields ordered by last_changed_at descending (the `/*` range index), limit + 1 rows, which are
         sorted by `changed_key` before the cut, so ties are broken by id within the rows read (event query
-        `about_entities`). A result is for reading only, as situational's is."""
+        `about_entities`): when tied rows straddle row limit + 1, which of them Cosmos returns is not fixed. The order
+        compares the stored strings, which is time order because fact_state stores UTC isoformat; a writer storing
+        another offset would sort by text, not time. A result is for reading only, as situational's is."""
         ids, topic_list, type_list = check_about(entity_ids, topics, fact_types, attribute, limit)
         filters, params = self._memory_filters(include_expired=False, include_future=False)
         given = ((CLAUSE_ABOUT_ANY, "@entity_ids", ids), (CLAUSE_TOPIC_ANY, "@topics", topic_list),
