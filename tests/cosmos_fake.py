@@ -5,7 +5,7 @@ none; a create on an existing id fails with 409 at that operation's index, as th
 (azure/cosmos/exceptions.py CosmosBatchOperationError). A replace, alone or in a batch, honours an etag condition with
 412 and fails with 404 on a missing id. Queries are answered only for the clauses the adapter defines: an unknown WHERE
 clause raises AssertionError, so a filter the adapter drops or misspells fails a test instead of passing silently. The
-situational order is applied before TOP; a select of named fields returns only those fields. Two aggregates are
+situational order and the last-changed order are applied before TOP; a select of named fields returns only those fields. Two aggregates are
 answered: `SELECT VALUE COUNT(1)` and the topic count over `JOIN t IN c.topics ... GROUP BY t`."""
 from __future__ import annotations
 
@@ -74,7 +74,22 @@ _CLAUSES: dict[str, Callable[[dict, dict], bool]] = {
     adapter.CLAUSE_KIND_IN_OR_CONSTRAINT: lambda d, p: d.get("kind") in p["@kinds"] or d.get("constraint") is True,
     adapter.CLAUSE_NO_TOPICS: lambda d, p: not d.get("topics"),
     adapter.CLAUSE_KIND_NOT_EXCLUDED: lambda d, p: d.get("kind") is None or d["kind"] not in p["@exclude_kinds"],
+    adapter.CLAUSE_ABOUT_ANY: lambda d, p: bool(set(d.get("about") or []) & set(p["@entity_ids"])),
+    adapter.CLAUSE_TOPIC_ANY: lambda d, p: bool(set(d.get("topics") or []) & set(p["@topics"])),
+    adapter.CLAUSE_FACT_TYPE_IN: lambda d, p: d.get("fact_type") in p["@fact_types"],
+    # `c.attribute.name` is undefined on a string, number or list attribute, and undefined = anything is not true.
+    adapter.CLAUSE_ATTRIBUTE_NAME: lambda d, p: (isinstance(d.get("attribute"), dict)
+                                                 and d["attribute"].get("name") == p["@attribute"]),
 }
+
+
+def _changed_order(rows: list[dict]) -> list[dict]:
+    """ORDER BY c.last_changed_at DESC as Cosmos answers it: strings compared as strings, descending; a missing value
+    (undefined, the lowest in Cosmos's type order) last. Cosmos gives equal values no order: the fake puts them in
+    ascending id order, the opposite of the adapter's tie-break, so a test of the tie-break proves the adapter sorts."""
+    present = sorted((d for d in rows if "last_changed_at" in d), key=lambda d: d["id"])
+    present.sort(key=lambda d: d["last_changed_at"], reverse=True)   # stable: ties keep ascending id
+    return [*present, *sorted((d for d in rows if "last_changed_at" not in d), key=lambda d: d["id"])]
 
 
 class FakeContainer:
@@ -162,6 +177,8 @@ class FakeContainer:
         if adapter.ORDER_SITUATIONAL in query:
             rows.sort(key=lambda d: (d.get("constraint") is not True,
                                      "learned_at" in d, d.get("learned_at") or "", d["id"]))
+        if query.endswith(adapter.ORDER_CHANGED):
+            rows = _changed_order(rows)
         if "VectorDistance" in select:
             rows = [d for d in rows if d.get("vector_embeddings")]
             for d in rows:

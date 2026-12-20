@@ -66,3 +66,12 @@ async def test_another_familys_memories_are_never_counted():   # S7 spec §5, AG
     counts = await fam1.topic_counts()
     assert (counts.by_topic, counts.no_topic, counts.total) == ({}, 0, 0)
     assert (await fam2.topic_counts()).by_topic == {"activities": 1}
+
+
+async def test_another_familys_memories_about_the_same_entity_are_never_read():   # AC10: chokepoint 6
+    fam1, fam2 = _two_families()
+    for backend, fact_id in ((fam1, "m-ours"), (fam2, "m-theirs")):
+        await backend.upsert_fact(FactRecord(fact_id=fact_id, body="Born in spring", created_at=NOW, updated_at=NOW,
+                                             about=("ent-child",), extras={"attribute": {"name": "born"}}))
+    assert [r.fact_id for r in await fam1.about_entities(["ent-child"], attribute="born")] == ["m-ours"]
+    assert [r.fact_id for r in await fam2.about_entities(["ent-child"], attribute="born")] == ["m-theirs"]

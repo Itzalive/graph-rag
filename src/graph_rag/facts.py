@@ -372,6 +372,50 @@ def check_by_kind(kinds: Collection[str], constraints: bool, limit: int) -> list
     return distinct
 
 
+def check_about(entity_ids: Collection[str], topics: Collection[str], fact_types: Collection[str],
+                attribute: str | None, limit: int) -> tuple[list[str], list[str], list[str]]:
+    """The distinct entity ids, topics and fact types of an `about_entities` read, each sorted; TypeError for a string
+    where a collection is expected; ValueError for no entity ids, more than 200 distinct entity ids, more than 20
+    distinct topics or fact types, an empty attribute name or a limit outside 1-100."""
+    for name, values in (("entity_ids", entity_ids), ("topics", topics), ("fact_types", fact_types)):
+        check_values(name, values)
+    if not 1 <= limit <= SITUATIONAL_MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {SITUATIONAL_MAX_LIMIT}")
+    ids, topic_list, type_list = sorted(set(entity_ids)), sorted(set(topics)), sorted(set(fact_types))
+    if not ids:
+        raise ValueError("about_entities needs entity ids")
+    if len(ids) > SITUATIONAL_MAX_VALUES:
+        raise ValueError(f"entity ids must have at most {SITUATIONAL_MAX_VALUES} distinct values")
+    if len(topic_list) > BY_KIND_MAX_KINDS or len(type_list) > BY_KIND_MAX_KINDS:
+        raise ValueError(f"topics and fact types must each have at most {BY_KIND_MAX_KINDS} distinct values")
+    if attribute is not None and not attribute:
+        raise ValueError("attribute must name an attribute")
+    return ids, topic_list, type_list
+
+
+def about_matches(record: FactRecord, entity_ids: Collection[str], topics: Collection[str],
+                  fact_types: Collection[str], attribute: str | None) -> bool:
+    """The `about_entities` filter on a record: `about` shares an id with `entity_ids` (`mentions` does not count); and,
+    when given, a topic in `topics`, a fact_type in `fact_types`, and an `attribute` extra that is a dict whose `name`
+    is `attribute` (any other stored attribute matches no attribute filter)."""
+    stored = record.extras.get("attribute")
+    return (not set(record.about).isdisjoint(entity_ids)
+            and (not topics or not set(record.topics).isdisjoint(topics))
+            and (not fact_types or record.fact_type in fact_types)
+            and (attribute is None or (isinstance(stored, dict) and stored.get("name") == attribute)))
+
+
+def changed_key(last_changed_at: str | None, fact_id: str) -> tuple[bool, str, str]:
+    """The order of an `about_entities` read, sorted with reverse=True: last_changed_at as stored (fact_state's
+    isoformat string) descending, a missing one last; then the fact id descending."""
+    return (last_changed_at is not None, last_changed_at or "", fact_id)
+
+
+def about_key(record: FactRecord) -> tuple[bool, str, str]:
+    """`changed_key` of a record held in memory, its last_changed_at as fact_state stores it."""
+    return changed_key(_iso(record.last_changed_at), record.fact_id)
+
+
 def situational_key(record: FactRecord) -> tuple[bool, bool, str, str]:
     """The order of a situational read: a true constraint first; then learned_at as stored (fact_state's isoformat
     string), a missing one first; then the fact id."""

@@ -12,8 +12,8 @@ from graph_rag.entities import (
 )
 from graph_rag.events import NO_EVENTS, EventSink
 from graph_rag.facts import (
-    FactRecord, FactSearchHit, FactSearchRequest, TopicCounts, check_by_kind, check_situational, cosine_distance, fact_state,
-    hit_from_record, is_listed, situation_applies, situational_key,
+    FactRecord, FactSearchHit, FactSearchRequest, TopicCounts, about_key, about_matches, check_about, check_by_kind,
+    check_situational, cosine_distance, fact_state, hit_from_record, is_listed, situation_applies, situational_key,
 )
 from graph_rag.record import (
     HISTORY_DEFAULT_LIMIT, AlreadyAppliedError, ChangeSource, EntityChange, FactChange, OpMarker, StaleWriteError,
@@ -108,6 +108,19 @@ class InMemoryFactBackend:
         rows = sorted((r for r in self._facts.values() if is_listed(r, now)
                        and (r.kind in kind_list or (constraints and r.constraint))), key=situational_key)
         return self._cut(rows, "by_kind", limit)
+
+    async def about_entities(self, entity_ids: Collection[str], *, topics: Collection[str] = (),
+                             fact_types: Collection[str] = (), attribute: str | None = None,
+                             limit: int = 100) -> list[FactRecord]:
+        """Current memories about any of `entity_ids`, narrowed by each filter given, most recently changed first
+        (`changed_key`), cut to `limit` (event query `about_entities`). A result is for reading only, as situational's
+        is."""
+        ids, topic_list, type_list = check_about(entity_ids, topics, fact_types, attribute, limit)
+        now = read_clock(self._clock)
+        rows = sorted((r for r in self._facts.values() if is_listed(r, now)
+                       and about_matches(r, set(ids), set(topic_list), set(type_list), attribute)),
+                      key=about_key, reverse=True)
+        return self._cut(rows, "about_entities", limit)
 
     async def topic_counts(self) -> TopicCounts:
         """Current memories counted by topic, with none, and in all (the situational read's rule for current)."""

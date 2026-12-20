@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -14,8 +14,8 @@ from graph_rag.entities import (
 )
 from graph_rag.events import NO_EVENTS, EventSink
 from graph_rag.facts import (
-    SYSTEM_KEYS, FactRecord, FactSearchHit, TopicCounts, FactSearchRequest, check_by_kind, check_situational, fact_state, hit_from_state,
-    record_from_state,
+    SYSTEM_KEYS, FactRecord, FactSearchHit, TopicCounts, FactSearchRequest, changed_key, check_about, check_by_kind,
+    check_situational, fact_state, hit_from_state, record_from_state,
 )
 from graph_rag.record import (
     HISTORY_DEFAULT_LIMIT, AlreadyAppliedError, ChangeSource, EntityChange, FactChange, OpMarker, StaleWriteError,
@@ -68,8 +68,16 @@ CLAUSE_KIND_IN = "ARRAY_CONTAINS(@kinds, c.kind)"
 CLAUSE_KIND_IN_OR_CONSTRAINT = "(ARRAY_CONTAINS(@kinds, c.kind) OR c.constraint = true)"
 CLAUSE_KIND_NOT_EXCLUDED = "(NOT IS_DEFINED(c.kind) OR NOT ARRAY_CONTAINS(@exclude_kinds, c.kind))"
 CLAUSE_NO_TOPICS = "(NOT IS_DEFINED(c.topics) OR IS_NULL(c.topics) OR ARRAY_LENGTH(c.topics) = 0)"
+CLAUSE_ABOUT_ANY = "EXISTS(SELECT VALUE a FROM a IN c.about WHERE ARRAY_CONTAINS(@entity_ids, a))"
+CLAUSE_TOPIC_ANY = "EXISTS(SELECT VALUE t FROM t IN c.topics WHERE ARRAY_CONTAINS(@topics, t))"
+CLAUSE_FACT_TYPE_IN = "ARRAY_CONTAINS(@fact_types, c.fact_type)"
+# A stored attribute that is not an object has no name: it matches no attribute filter.
+CLAUSE_ATTRIBUTE_NAME = "c.attribute.name = @attribute"
 # Needs the composite index (constraint DESC, learned_at ASC, id ASC): Cosmos refuses it otherwise.
 ORDER_SITUATIONAL = "ORDER BY c.constraint DESC, c.learned_at ASC, c.id ASC"
+# One field, served by the `/*` range index; a missing last_changed_at sorts last. Cosmos gives equal values no order:
+# the adapter breaks ties by id over the rows read (changed_key).
+ORDER_CHANGED = "ORDER BY c.last_changed_at DESC"
 
 # A transactional batch holds at most 100 operations (Azure Cosmos DB limit).
 
@@ -221,6 +229,25 @@ class CosmosFactBackend:
         clause = CLAUSE_KIND_IN_OR_CONSTRAINT if constraints else CLAUSE_KIND_IN
         return await self._situational_read([*filters, clause], [*params, {"name": "@kinds", "value": kind_list}],
                                             "by_kind", limit)
+
+    async def about_entities(self, entity_ids: Collection[str], *, topics: Collection[str] = (),
+                             fact_types: Collection[str] = (), attribute: str | None = None,
+                             limit: int = 100) -> list[FactRecord]:
+        """Current memories whose `about` holds any of `entity_ids`, narrowed by each filter given (all together); one
+        read of named fields ordered by last_changed_at descending (the `/*` range index), limit + 1 rows, which are
+        sorted by `changed_key` before the cut, so ties are broken by id within the rows read (event query
+        `about_entities`). A result is for reading only, as situational's is."""
+        ids, topic_list, type_list = check_about(entity_ids, topics, fact_types, attribute, limit)
+        filters, params = self._memory_filters(include_expired=False, include_future=False)
+        given = ((CLAUSE_ABOUT_ANY, "@entity_ids", ids), (CLAUSE_TOPIC_ANY, "@topics", topic_list),
+                 (CLAUSE_FACT_TYPE_IN, "@fact_types", type_list), (CLAUSE_ATTRIBUTE_NAME, "@attribute", attribute))
+        for clause, name, value in given:
+            if value:   # an empty filter is no filter (check_about refuses an empty attribute name and no ids)
+                filters.append(clause)
+                params.append({"name": name, "value": value})
+        return await self._situational_read(
+            filters, params, "about_entities", limit, order=ORDER_CHANGED,
+            sort_key=lambda doc: changed_key(doc.get("last_changed_at"), doc["id"]))
 
     async def topic_counts(self) -> TopicCounts:
         """Current memories (the situational read's clauses) counted by topic, with none, and in all: three aggregate
@@ -434,13 +461,18 @@ class CosmosFactBackend:
         )
         return sorted((entity_from_state(row) for row in rows), key=lambda e: e.entity_id)
 
-    async def _situational_read(self, filters: list[str], params: list[dict[str, Any]], query: str,
-                                limit: int) -> list[FactRecord]:
+    async def _situational_read(self, filters: list[str], params: list[dict[str, Any]], query: str, limit: int, *,
+                                order: str = ORDER_SITUATIONAL,
+                                sort_key: Callable[[dict[str, Any]], Any] | None = None) -> list[FactRecord]:
+        """Up to limit + 1 rows of named fields in `order`, sorted by `sort_key` (descending) when given, then cut to
+        `limit`, counting `situational.limit_reached` with `query` when rows were dropped."""
         # Named fields, never `c`: vectors are ~22 KB each and up to limit + 1 rows are read.
-        sql = f"SELECT TOP @n {_SEARCH_SELECT} FROM c WHERE {' AND '.join(filters)} {ORDER_SITUATIONAL}"
+        sql = f"SELECT TOP @n {_SEARCH_SELECT} FROM c WHERE {' AND '.join(filters)} {order}"
         params = [*params, {"name": "@n", "value": limit + 1}]
         rows = await asyncio.to_thread(
             lambda: list(self._container.query_items(query=sql, parameters=params, partition_key=self._pk)))
+        if sort_key is not None:
+            rows.sort(key=sort_key, reverse=True)
         if len(rows) > limit:
             self._events.count("situational.limit_reached", query=query, limit=limit)
             rows = rows[:limit]

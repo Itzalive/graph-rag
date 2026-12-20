@@ -98,6 +98,21 @@ every call; `InMemoryFactBackend` holds one bucket per instance.
   `by_topic` maps each topic to the memories listing it (a memory with two topics counts under both), `no_topic` counts
   memories whose topics are missing or empty, `total` counts each memory once. On Cosmos it is three aggregate queries
   in the bucket that read topic names and counts only.
+- `about_entities(entity_ids, *, topics=(), fact_types=(), attribute=None, limit=100)` (0.9.0, new on the
+  `RecordedFactBackend` protocol: an implementation of it outside graph-rag must add it) reads current memories (as
+  `situational` reads them) whose stored `about` holds any of `entity_ids` (`mentions` alone never matches; a memory
+  with no `about` never does), and, when given, a topic in `topics`, a `fact_type` in `fact_types`, and an `attribute`
+  whose `name` is `attribute` (stored as the `attribute` extra, an object `{name, value}`; an attribute that is not an
+  object matches no attribute filter): every filter given, together. The order is `last_changed_at` as the stored
+  string, descending (a memory with none last), so a `+01:00` stamp orders by its string on both backends; equal times
+  are broken by fact id, descending, within the rows read. It keeps at most `limit` rows (1–100), raising
+  `situational.limit_reached` with query `about_entities` when it drops any. No entity ids, more than 200 distinct
+  entity ids, more than 20 distinct topics or fact types, an empty attribute name or a limit outside 1–100 is a
+  `ValueError`, and a string for `entity_ids`, `topics` or `fact_types` a `TypeError`, before any read. The records
+  carry no vectors and are for reading only, as `situational`'s are. On Cosmos it is one query of the search's named
+  fields ordered by `c.last_changed_at DESC` alone, which the default `/*` range index serves (no composite index), and
+  it reads `limit + 1` rows: the adapter sorts those by (`last_changed_at`, id) descending before the cut, so a tie that
+  spans the cut is broken among the rows read, not across every match.
 
 ### Entities
 
@@ -158,4 +173,5 @@ Both adapters take `events=` (an `EventSink`, `graph_rag.events.EventSink`; `NO_
 - `aliases.read_capped`;
 - `aliases.limit_reached` with `limit`.
 
-The fields are integers or graph-rag's fixed words only (`query` is `situated` or `unsituated`).
+The fields are integers or graph-rag's fixed words only (`query` is `situated`, `unsituated`, `by_kind` or
+`about_entities`).

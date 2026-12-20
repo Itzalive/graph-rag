@@ -669,7 +669,8 @@ async def test_merged_from_round_trips_in_order(make_backend):   # AC-S7-6
 def test_both_backends_are_recorded_backends(make_backend):
     backend = make_backend()
     assert isinstance(backend, RecordedFactBackend)
-    for name in ("situational", "by_kind", "find_by_aliases", "replace_entities", "entity_history", "topic_counts"):
+    for name in ("situational", "by_kind", "find_by_aliases", "replace_entities", "entity_history", "topic_counts",
+                 "about_entities"):
         assert name in RecordedFactBackend.__dict__, name
 
 
