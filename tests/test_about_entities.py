@@ -230,3 +230,15 @@ async def test_cosmos_breaks_ties_by_id_within_the_rows_read():   # K4: limit + 
     # Cosmos gives equal values no order; the fake answers them in ascending id, so the two rows read are a and b.
     assert [r.fact_id for r in await backend.about_entities([ANN], limit=1)] == ["b"]
     assert [r.fact_id for r in await backend.about_entities([ANN], limit=2)] == ["c", "b"]
+
+
+async def test_cosmos_puts_a_null_time_after_every_time_and_a_missing_one_last():   # Cosmos type order
+    container = _Spy()
+    backend = CosmosFactBackend(container=container, family_id="fam1", clock=lambda: NOW)
+    for fact_id in ("a", "b", "c", "d"):
+        await backend.upsert_fact(_mem(fact_id, last_changed_at=_at(0) if fact_id == "a" else None))
+    (doc,) = [d for d in container.docs.values() if d["id"] == "b"]
+    doc["last_changed_at"] = None   # graph-rag never writes a null; another writer could
+    # limit 2 reads a, b (null), c (missing); the adapter ranks null and missing alike, by id: a, c, b; cut to two.
+    assert [r.fact_id for r in await backend.about_entities([ANN], limit=2)] == ["a", "c"]
+    assert [r.fact_id for r in await backend.about_entities([ANN], limit=4)] == ["a", "d", "c", "b"]

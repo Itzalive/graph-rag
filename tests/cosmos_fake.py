@@ -84,12 +84,15 @@ _CLAUSES: dict[str, Callable[[dict, dict], bool]] = {
 
 
 def _changed_order(rows: list[dict]) -> list[dict]:
-    """ORDER BY c.last_changed_at DESC as Cosmos answers it: strings compared as strings, descending; a missing value
-    (undefined, the lowest in Cosmos's type order) last. Cosmos gives equal values no order: the fake puts them in
-    ascending id order, the opposite of the adapter's tie-break, so a test of the tie-break proves the adapter sorts."""
-    present = sorted((d for d in rows if "last_changed_at" in d), key=lambda d: d["id"])
+    """ORDER BY c.last_changed_at DESC as Cosmos answers it: strings compared as strings, descending; then null, then
+    a missing value (Cosmos's type order puts undefined lowest, then null). Cosmos gives equal values no order: the fake
+    puts them in ascending id order, the opposite of the adapter's tie-break, so a test of the tie-break proves the
+    adapter sorts."""
+    present = sorted((d for d in rows if isinstance(d.get("last_changed_at"), str)), key=lambda d: d["id"])
     present.sort(key=lambda d: d["last_changed_at"], reverse=True)   # stable: ties keep ascending id
-    return [*present, *sorted((d for d in rows if "last_changed_at" not in d), key=lambda d: d["id"])]
+    nulls = [d for d in rows if "last_changed_at" in d and d["last_changed_at"] is None]
+    missing = [d for d in rows if "last_changed_at" not in d]
+    return [*present, *sorted(nulls, key=lambda d: d["id"]), *sorted(missing, key=lambda d: d["id"])]
 
 
 class FakeContainer:
